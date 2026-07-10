@@ -1,0 +1,11 @@
+{
+    "display_name": "自动续写（写完为止）",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "",
+    "author": "custom",
+    "version": "1.0.0",
+    "homePage": ""
+}
