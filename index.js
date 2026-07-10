@@ -12,6 +12,7 @@ const defaultSettings = {
 
 let continueCount = 0;
 let prevLen = -1;
+let prevRawPos = -1;   // 触发续写前消息的原始字符位置，用于只清理续写部分的思维链
 let lastActedSig = "";
 
 function getSettings() {
@@ -22,10 +23,46 @@ function getSettings() {
     return extension_settings[MODULE];
 }
 
-function reset() { continueCount = 0; prevLen = -1; lastActedSig = ""; }
+function reset() { continueCount = 0; prevLen = -1; prevRawPos = -1; lastActedSig = ""; }
+
+// 只清理 fromPos 之后新增内容里的 <thinking> 块，保留开头原有的思维链
+function cleanThinkingAfterPos(idx, fromPos) {
+    const ctx = getContext();
+    const msg = ctx.chat[idx];
+    if (!msg || msg.is_user || fromPos < 0) return;
+
+    const newPart = msg.mes.slice(fromPos);
+    if (!/<thinking>/i.test(newPart)) return;
+
+    const cleaned = newPart.replace(/<thinking>[\s\S]*?<\/thinking>/gi, "").trim();
+    msg.mes = msg.mes.slice(0, fromPos) + (cleaned ? "\n" + cleaned : "");
+
+    // 更新 DOM 显示：只删续写追加部分的思维链标签
+    const $mesText = $(`#chat .mes[mesid="${idx}"] .mes_text`);
+    if ($mesText.length) {
+        let html = $mesText.html();
+        // 找到 fromPos 对应的大致位置并只替换后半段（粗略但实用）
+        const marker = "autoContinueMarker_" + fromPos;
+        // 直接对整段 HTML 做清理，但跳过第一个 <thinking> 块（保留开头思维链）
+        const firstEnd = html.search(/<\/thinking>/i);
+        if (firstEnd >= 0) {
+            const after = html.slice(firstEnd + "</thinking>".length);
+            html = html.slice(0, firstEnd + "</thinking>".length)
+                + after.replace(/<thinking>[\s\S]*?<\/thinking>/gi, "").trim();
+        } else {
+            html = html.replace(/<thinking>[\s\S]*?<\/thinking>/gi, "").trim();
+        }
+        $mesText.html(html);
+    }
+}
 
 async function triggerContinue() {
     const ctx = getContext();
+    const chat = ctx.chat;
+    // 记录触发前的消息原始长度，供清理时使用
+    if (chat && chat.length > 0 && chat[chat.length - 1].mes) {
+        prevRawPos = chat[chat.length - 1].mes.length;
+    }
     try {
         if (typeof ctx.executeSlashCommandsWithOptions === "function") {
             await ctx.executeSlashCommandsWithOptions("/continue");
@@ -53,16 +90,18 @@ function maybeContinue() {
     const sig = chat.length + ":" + (last.mes ? last.mes.length : 0);
     if (sig === lastActedSig) return;
 
-    const len = last.mes ? last.mes.replace(/\s/g, "").length : 0;
+    // 清理本次续写追加的思维链（continueCount>0 说明已经触发过至少一次续写）
+    if (continueCount > 0 && prevRawPos >= 0) {
+        cleanThinkingAfterPos(chat.length - 1, prevRawPos);
+    }
 
-    // 安全上限
+    const len = last.mes ? last.mes.replace(/<thinking>[\s\S]*?<\/thinking>/gi, "").replace(/\s/g, "").length : 0;
+
     if (continueCount >= s.maxContinues) {
         console.log(`[${MODULE}] 达到最大续写次数 (${s.maxContinues})，停止`);
         reset(); return;
     }
 
-    // 第一次（continueCount===0）：直接续写；
-    // 后续：检查这次续写是否还在产出内容
     if (continueCount > 0 && (len - prevLen) < s.minGrowth) {
         console.log(`[${MODULE}] 模型已写完，新增 ${len - prevLen} 字 < ${s.minGrowth}，停止`);
         reset(); return;
