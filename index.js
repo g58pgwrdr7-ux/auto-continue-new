@@ -1,5 +1,9 @@
 import { eventSource, event_types } from "../../../../script.js";
-import { getContext, setExtensionPrompt, removeExtensionPrompt } from "../../../extensions.js";
+import * as extensions from "../../../extensions.js";
+
+const getContext = extensions.getContext;
+const setExtensionPrompt = extensions.setExtensionPrompt || null;
+const removeExtensionPrompt = extensions.removeExtensionPrompt || null;
 
 const CONTINUE_INJECT = "【续写指令】你正在续写被截断的上一条回复。禁止开启新的<thinking>思维链，禁止重新开始，禁止重复已有内容。直接从截断处接续，如在词语或句子中间截断就直接从那里继续写。";
 
