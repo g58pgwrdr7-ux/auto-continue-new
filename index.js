@@ -2,15 +2,14 @@ import { eventSource, event_types } from "../../../../script.js";
 import * as extensions from "../../../extensions.js";
 
 const getContext = extensions.getContext;
-const setExtensionPrompt = extensions.setExtensionPrompt || null;
-const removeExtensionPrompt = extensions.removeExtensionPrompt || null;
-
-const CONTINUE_INJECT = "【续写指令】你正在续写被截断的上一条回复。禁止开启新的<thinking>思维链，禁止重新开始，禁止重复已有内容。直接从截断处接续，如在词语或句子中间截断就直接从那里继续写。";
 
 const MODULE = "manualContinue";
 
-let pendingClean = false;
-let cleanFromPos = -1;
+function log(...a) { console.log(`[${MODULE}]`, ...a); }
+function toast(msg, type = "info") {
+    if (typeof toastr !== "undefined") toastr[type](msg, "手动续写");
+    else log(msg);
+}
 
 function getLastAiMsg() {
     const ctx = getContext();
@@ -20,80 +19,78 @@ function getLastAiMsg() {
     return (!last || last.is_user || last.is_system) ? null : last;
 }
 
-// 只清理 fromPos 之后新增内容里的思维链，保留开头原有的
-function cleanThinkingAfterPos(idx, fromPos) {
-    const ctx = getContext();
-    const msg = ctx.chat[idx];
-    if (!msg || fromPos < 0) return;
+// 从 AI 返回内容中提取正文，去掉思维链和开场白
+function extractContent(raw) {
+    if (!raw) return "";
+    let text = raw
+        .replace(/<thinking>[\s\S]*?<\/thinking>/gi, "")   // 完整思维链块
+        .replace(/<thinking>[\s\S]*/gi, "")                 // 未闭合的思维链
+        .trim();
 
-    const newPart = msg.mes.slice(fromPos);
-    if (!/<thinking>/i.test(newPart)) return;
+    // 去掉常见开场白
+    text = text.replace(/^(好的[，,]?\s*|以下(是)?(续写)?[：:]\s*|续写[：:]\s*)/i, "");
 
-    msg.mes = msg.mes.slice(0, fromPos)
-        + "\n" + newPart.replace(/<thinking>[\s\S]*?<\/thinking>/gi, "").trim();
+    return text.trim();
+}
 
-    // 等酒馆渲染折叠块完成后再清 DOM
+// 把新内容追加到指定消息的 DOM 末尾
+function appendToDom(msgIdx, appendText) {
     setTimeout(() => {
-        const $mesText = $(`#chat .mes[mesid="${idx}"] .mes_text`);
+        const $mesText = $(`#chat .mes[mesid="${msgIdx}"] .mes_text`);
         if (!$mesText.length) return;
-
-        // 酒馆把思维链渲染成折叠块，保留第一个，删后续续写追加的
-        const $blocks = $mesText.find(".mes_reasoning, .reasoning_block, details");
-        if ($blocks.length > 1) {
-            $blocks.slice(1).remove();
-            return;
-        }
-
-        // 没有折叠块则处理原始标签
-        let html = $mesText.html();
-        const firstEnd = html.search(/<\/thinking>/i);
-        if (firstEnd >= 0) {
-            const after = html.slice(firstEnd + "</thinking>".length);
-            $mesText.html(
-                html.slice(0, firstEnd + "</thinking>".length)
-                + after.replace(/<thinking>[\s\S]*?<\/thinking>/gi, "").trim()
-            );
-        }
-        console.log(`[${MODULE}] 已清除续写思维链`);
-    }, 700);
+        const lines = appendText.split("\n");
+        lines.forEach((line, i) => {
+            if (i > 0) $mesText.append($("<br>"));
+            if (line) $mesText.append(document.createTextNode(line));
+        });
+        log("DOM 追加完成");
+    }, 200);
 }
 
 async function triggerContinue() {
     const ctx = getContext();
+    const lastMsg = getLastAiMsg();
+    if (!lastMsg) { log("没有可续写的 AI 消息"); return; }
+
+    if (typeof ctx.generateQuietPrompt !== "function") {
+        toast("找不到 generateQuietPrompt 接口", "error");
+        return;
+    }
+
+    const msgIdx = ctx.chat.indexOf(lastMsg);
+    const originalMes = lastMsg.mes;
+
+    const prompt = "续写上一条被截断的回复，直接从截断处接续，禁止重复已有内容，禁止开场白。";
+
+    toast("正在续写…");
+
+    let raw;
     try {
-        // 临时注入续写指令，阻止模型重新思考
-        if (typeof setExtensionPrompt === "function") {
-            setExtensionPrompt(MODULE + "_cont", CONTINUE_INJECT, 1, 0);
-        }
-        if (typeof ctx.executeSlashCommandsWithOptions === "function") {
-            await ctx.executeSlashCommandsWithOptions("/continue");
-        } else if (typeof ctx.executeSlashCommands === "function") {
-            await ctx.executeSlashCommands("/continue");
-        } else {
-            console.error(`[${MODULE}] 找不到执行斜杠命令的接口`);
-        }
+        raw = await ctx.generateQuietPrompt(prompt, false, false);
     } catch (e) {
-        console.error(`[${MODULE}] 续写出错`, e);
-    }
-}
-
-function onGenerationEnded() {
-    // 续写结束，立即移除临时注入的续写指令
-    if (typeof removeExtensionPrompt === "function") {
-        removeExtensionPrompt(MODULE + "_cont");
+        log("generateQuietPrompt 出错", e);
+        toast("生成出错", "error");
+        return;
     }
 
-    if (!pendingClean) return;
-    pendingClean = false;
+    if (!raw) { toast("续写无返回", "error"); return; }
 
-    const ctx = getContext();
-    const chat = ctx.chat;
-    if (!chat || chat.length === 0) return;
-    cleanThinkingAfterPos(chat.length - 1, cleanFromPos);
+    const content = extractContent(raw);
+    if (!content) { toast("续写内容为空", "warning"); return; }
+
+    log("续写内容长度", content.length);
+
+    lastMsg.mes = originalMes + content;
+
+    if (typeof ctx.saveChat === "function") {
+        ctx.saveChat().catch(e => log("saveChat 失败", e));
+    }
+
+    appendToDom(msgIdx, content);
+    toast("续写完成", "success");
 }
 
 jQuery(async () => {
-    // 在发送按钮区域插入续写按钮
     const btnHtml = `<div id="mc_continue_btn" class="list-group-item flex-container flexGap5"
         title="手动续写（不含思维链）"
         style="cursor:pointer; padding: 8px 12px;">
@@ -101,31 +98,14 @@ jQuery(async () => {
         <span>续写</span>
     </div>`;
 
-    // 依次尝试几个常见位置
     const locations = ["#send_form", "#rightSendForm", "#data_bank_wand_container", "#extensionsMenuButton"];
     let inserted = false;
     for (const sel of locations) {
-        if ($(sel).length) {
-            $(sel).before(btnHtml);
-            inserted = true;
-            break;
-        }
+        if ($(sel).length) { $(sel).before(btnHtml); inserted = true; break; }
     }
-    if (!inserted) {
-        // 兜底：插到发送按钮旁
-        $("#send_but").before(btnHtml);
-    }
+    if (!inserted) $("#send_but").before(btnHtml);
 
-    $("#mc_continue_btn").on("click", async () => {
-        const msg = getLastAiMsg();
-        if (!msg) { console.warn(`[${MODULE}] 没有可续写的 AI 消息`); return; }
+    $("#mc_continue_btn").on("click", async () => { await triggerContinue(); });
 
-        cleanFromPos = msg.mes ? msg.mes.length : 0;
-        pendingClean = true;
-        console.log(`[${MODULE}] 手动续写，当前消息长度 ${cleanFromPos}`);
-        await triggerContinue();
-    });
-
-    eventSource.on(event_types.GENERATION_ENDED, onGenerationEnded);
-    console.log(`[${MODULE}] loaded — 手动续写按钮已添加`);
+    log("loaded — 手动续写按钮已添加（generateQuietPrompt 模式）");
 });
