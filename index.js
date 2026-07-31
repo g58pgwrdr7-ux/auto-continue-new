@@ -19,8 +19,8 @@ function getLastAiMsg() {
     return (!last || last.is_user || last.is_system) ? null : last;
 }
 
-// 从 AI 返回内容中提取正文，去掉思维链和开场白
-function extractContent(raw) {
+// 从 AI 返回内容中提取正文，去掉思维链、开场白，并检测重写
+function extractContent(raw, originalMes) {
     if (!raw) return "";
     let text = raw
         .replace(/<thinking>[\s\S]*?<\/thinking>/gi, "")   // 完整思维链块
@@ -29,8 +29,19 @@ function extractContent(raw) {
 
     // 去掉常见开场白
     text = text.replace(/^(好的[，,]?\s*|以下(是)?(续写)?[：:]\s*|续写[：:]\s*)/i, "");
+    text = text.trim();
 
-    return text.trim();
+    // 重写检测：取原消息前 40 个字符作为指纹，若出现在新内容里说明模型从头重写了
+    if (originalMes && originalMes.length > 30) {
+        const fingerprint = originalMes.trim().slice(0, 40);
+        const rewriteIdx = text.indexOf(fingerprint);
+        if (rewriteIdx >= 0) {
+            text = text.slice(0, rewriteIdx).trim();
+            log("检测到重写，已截断");
+        }
+    }
+
+    return text;
 }
 
 // 把新内容追加到指定消息的 DOM 末尾
@@ -75,7 +86,7 @@ async function triggerContinue() {
 
     if (!raw) { toast("续写无返回", "error"); return; }
 
-    const content = extractContent(raw);
+    const content = extractContent(raw, originalMes);
     if (!content) { toast("续写内容为空", "warning"); return; }
 
     log("续写内容长度", content.length);
